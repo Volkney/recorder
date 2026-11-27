@@ -116,7 +116,7 @@ Sync complete
 │                              │
 │    ┌────────────────────┐    │
 │    │       RECORD       │    │
-│    └────────────────────┘    │                          │
+│    └────────────────────┘    │
 │    ┌────────────────────┐    │
 │    │       NOTES        │    │
 │    └────────────────────┘    │
@@ -172,6 +172,14 @@ memo-id.part.wav
 
 *Notice .part.wav. Don't initially write directly to: memo-id.wav. You want the system to know that a recording is unfinished.*
 
+## Audio format
+
+16 kHz, mono, 16-bit WAV — the format whisper.cpp expects, so the Mac never has to convert.
+
+    arecord -D <usb-mic> -f S16_LE -r 16000 -c 1 -t wav memo-id.part.wav
+
+≈ 1.9 MB per minute.
+
 ## When Stop is Pressed
 
 memo-id.part.wav
@@ -191,7 +199,7 @@ memo-id.wav
 │                              │
 │    ┌────────────────────┐    │
 │    │       QUOTE        │    │
-│    └────────────────────┘    │                          │
+│    └────────────────────┘    │
 │    ┌────────────────────┐    │
 │    │       IDEA         │    │
 │    └────────────────────┘    │
@@ -209,6 +217,18 @@ memo-id.wav
 └──────────────────────────────┘
 
 *Do not attempt to automatically predict the tag*
+
+*One tag per memo. Keep it simple.*
+
+Tags and emojis (used everywhere in the UI):
+
+| Tag      | Emoji |
+|----------|-------|
+| Quote    | 💬    |
+| Idea     | 💡    |
+| Buy      | 🛒    |
+| Reminder | ⏰    |
+| Other    | 📁    |
 
 
 # 6. SQLite database
@@ -234,12 +254,13 @@ for example:
 **Memos**
 memos
 ──────────────────────────
-id
+id              (UUIDv7, time-sortable)
 created_at
 audio_path
 audio_sha256
-duration
+duration_ms     (milliseconds)
 status
+tag_id          → tags.id (one tag per memo)
 transcript
 
 **Tags**
@@ -247,12 +268,9 @@ tags
 ────────────────
 id
 name
+emoji
 
-**Memo tags**
-memo_tags
-────────────────
-memo_id
-tag_id
+*Enable SQLite WAL mode (`PRAGMA journal_mode=WAL`) — safer if the battery dies mid-write.*
 
 ## 8.Note states
 
@@ -263,6 +281,19 @@ READY
 UPLOADED
      ↓
 TRANSCRIBED
+
+Any step can end in:
+
+FAILED  (recording broke, or whisper failed)
+
+## Startup cleanup
+
+When pi-server starts:
+
+- any leftover memo-id.part.wav → finalize it if the WAV is valid (→ READY), otherwise mark FAILED
+- any memo still marked RECORDING → same check as above
+
+The Pi can lose power at any time, so this must run on every boot.
 
 Example:
 
@@ -289,7 +320,7 @@ transcript:
 │ ---------------------------  │
 │                              │
 │ Nov 27 • 7:46 AM             │
-│ 💼 Quote                      │
+│ 💬 Quote                     │
 │ ▶ 01:12        ✓ Transcribed │
 │                              │
 │ ---------------------------  │
@@ -300,7 +331,7 @@ transcript:
 │                              │
 └──────────────────────────────┘
 
-After transcription, tapping a note shows:
+Tapping a note shows (before transcription, the PLAY button still works and the text area says "Not transcribed yet"):
 
 ┌──────────────────────────────┐
 │ ← IDEA                      │
@@ -317,19 +348,21 @@ After transcription, tapping a note shows:
 │          DELETE              │
 └──────────────────────────────┘
 
+**Delete** removes the memo from the Pi only (SQLite row + WAV file). The Mac copy is left alone. Keep it simple for now.
+
 # 10. Tags Screen
 
 Home -> Tags:
 ┌──────────────────────────────┐
 │ ← TAGS                      │
 │                              │
-│ 💼 QUOTE                 12  │
+│ 💬 QUOTE                 12  │
 │                              │
 │ 💡 IDEA                   8  │
 │                              │
 │ 🛒 BUY                    4  │
 │                              │
-│ 🔒 REMINDER               6  │
+│ ⏰ REMINDER               6  │
 │                              │
 │ 📁 OTHER                  3  │
 │                              │
@@ -339,11 +372,11 @@ tap: IDEA
 
 and run:
 
-SELECT ...
+SELECT memos.*
 FROM memos
-JOIN memo_tags ...
-WHERE tag.name = 'Idea'
-ORDER BY created_at DESC;
+JOIN tags ON memos.tag_id = tags.id
+WHERE tags.name = 'Idea'
+ORDER BY memos.created_at DESC;
 
 The UI shows only Idea notes.
 
@@ -517,5 +550,26 @@ TRANSCRIBED
 Now your text is available on the device.
 
 This is better than having your computer initiate connections back to the Raspberry Pi.
+
+## Every Sync does both steps
+
+1. GET /health — stop here if the computer is unavailable
+2. Upload every READY memo → UPLOADED
+3. Ask for transcripts of every UPLOADED memo → TRANSCRIBED (or FAILED)
+
+# 16. Settings
+
+Home → Settings:
+
+┌──────────────────────────────┐
+│ ← SETTINGS                   │
+│                              │
+│ Computer address             │
+│ mac-mini.local:8484          │
+│                              │
+│          [ SAVE ]            │
+└──────────────────────────────┘
+
+That's all for now. Sync uses this address.
 
 
