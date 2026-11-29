@@ -2,9 +2,9 @@
 
 Do only:
 
-Raspberry Pi OS Lite 64-bit []
-Wi-Fi                       []
-SSH                         []
+Raspberry Pi OS Lite 64-bit [✅]
+Wi-Fi                       [✅]
+SSH                         [✅]
 USB microphone              []
 test: arecord -l            []
 
@@ -14,19 +14,42 @@ Goal: Pi produces a valid WAV file.
 
 Do not move forward until this is reliable. []
 
-# Phase 1a: Quick whisper test (~15 min)
+## Phase 1a: Quick Whisper test
 
-Before building anything, check the core idea works.
+Before building anything, verify the transcription server.
 
-Copy a test recording to the Mac:
+Completed proof of concept:
 
-    scp pi@<pi-host>:~/test.wav .
+test audio
+↓ HTTP
+Proxmox whisper LXC
+↓
+ffmpeg (only for the test file — Pi recordings are already 16 kHz mono WAV)
+↓
+whisper.cpp small.en
+↓
+transcript
 
-Run whisper.cpp on it by hand.
+Current server:
+- LXC: 101
+- Hostname: whisper
+- IPv4: 192.168.1.170
+- CPU: 3 cores
+- RAM: 4 GB
+- Swap: 1 GB
+- Disk: 20 GB
+- Model: small.en
 
-Goal: the transcript is good enough to be useful with this USB microphone. []
+Benchmark:
+~50-second recording → ~32-second transcription (~0.65× real time)
 
-If not, fix the mic (different mic, placement, gain in `alsamixer`) before moving on.
+Goal:
+The Proxmox server can reliably produce usable transcripts. [✅]
+
+Still to do once Phase 1 is done:
+Re-test with a real recording from the Pi's USB mic. The test above didn't use
+this mic. If the transcript is poor, fix the mic (different mic, placement,
+gain in `alsamixer`) before moving on. []
 
 # Phase 1b: Quick screen test (~1 hour)
 
@@ -140,49 +163,86 @@ select memo
 
 Everything works locally.
 
-## Phase 6: Desktop server
+## Phase 6: Proxmox transcription API
 
-build:
-    desktop-server/
+Build Node + TypeScript API inside whisper LXC.
 
-Initially don't add Whisper.
+Uploads are **async**: POST returns right away and whisper runs in the background.
+At ~0.65× real time, waiting in the request would block Sync for minutes.
 
-Only:
+Every request except `/health` needs the header `X-API-Key: <shared key>`.
+The key lives in the server's env file and in the Pi's settings.
+
+Endpoints:
+
+GET /health
+    → 200 { "ok": true }
+
+PUT /api/transcriptions/:memoId     (body = raw WAV, header X-Sha256)
+    ↓
+already have this memo? → 200 with its status (no re-transcribe)
+    ↓
+save as <memoId>.part, check SHA-256 → else 400, delete it
+    ↓
+rename to <memoId>.wav, add to queue
+    ↓
+202 { "id": "...", "status": "queued" }
+
+GET /api/transcriptions/:memoId
+    → { "id", "status": "queued" | "transcribing" | "transcribed" | "failed", "text"?, "error"? }
+
+No database: status comes from files in /var/lib/whisper-server
+(`<id>.wav`, `<id>.txt` when done, `<id>.err` if failed).
+One whisper job at a time. On startup, any .wav without a .txt/.err is queued again.
+
+The memo ID always comes from the Pi. The server never makes its own IDs.
+
+Code: `apps/transcription-server/src/server.ts` (one file, no dependencies).
+
+Goal:
+```bash
+curl -T test.wav -H "X-API-Key: $KEY" \
+  -H "X-Sha256: $(sha256sum test.wav | cut -d' ' -f1)" \
+  http://192.168.1.170:8484/api/transcriptions/test-001
+# → 202 { "id": "test-001", "status": "queued" }
+
+curl -H "X-API-Key: $KEY" \
+  http://192.168.1.170:8484/api/transcriptions/test-001
+# → { "id": "test-001", "status": "transcribed", "text": "This is my voice memo." }
+```
+
+Also check: sending the same upload twice doesn't transcribe it twice, a wrong
+sha256 is rejected, and a queued memo survives `systemctl restart whisper-server`.
+
+## Phase 7: Pi → Proxmox Sync
+
 Pi
-  ↓
-Sync
-  ↓
-Computer receives WAV
+│
+│ READY memo
+│
+│ memo ID
+│ SHA-256
+│ WAV
+│
+▼
+PUT /api/transcriptions/:memoId
+│
+▼
+whisper LXC
+│
+▼
+202 queued → Pi marks memo UPLOADED
 
-The computer writes each upload to a temporary file, checks its SHA-256 against the one the Pi sent, and only then keeps it. A broken upload is thrown away.
+Upload only. Don't fetch transcripts yet.
 
-Keep the Mac reachable:
-
-    Prevent sleep (System Settings → Energy, or wake over the network)   []
-    Run desktop-server as a launchd service so it's always running       []
-
-Goal: manual button successfully sends recordings to your computer
+Goal: the Sync button sends every READY memo to the server and marks it UPLOADED.
 
 Test:
 
-    Computer online
-    Computer offline
-    Sync twice
-    Network interrupted
-
-## Phase 7: Add whisper.cpp
-
-Now connect:
-
-Desktop Node
-     ↓
-whisper.cpp
-     ↓
-transcript.txt
-
-Goal: sending one WAV manually produces text.
-
-Don't connect the result to the Pi yet.
+    Server online
+    Server offline (stop the LXC) → "Nothing was changed"
+    Sync twice → no duplicate jobs
+    Network interrupted mid-upload → memo stays READY, next Sync retries
 
 ## Phase 8: Complete two-way Sync
 
@@ -190,7 +250,7 @@ Pi
  │
  │ Memo ID + WAV
  ▼
-PC
+Proxmox whisper LXC
  │
  ├── whisper.cpp
  │
@@ -202,6 +262,9 @@ PC
            ▼
          SQLite
 
+For each UPLOADED memo the Pi calls `GET /api/transcriptions/:memoId`:
+`transcribed` → save text, mark TRANSCRIBED; `failed` → FAILED;
+`queued`/`transcribing` → leave it UPLOADED for the next Sync.
 
 Goal:
 

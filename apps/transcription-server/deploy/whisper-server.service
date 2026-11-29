@@ -1,0 +1,12 @@
+[Unit]
+Description=Voice recorder transcription server
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/transcription-server
+EnvironmentFile=/etc/whisper-server.env
+ExecStart=/usr/bin/node src/server.ts
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

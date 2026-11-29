@@ -1,4 +1,6 @@
 # 1. ARCHITECTURE  
+
+# Repository
 voice-recorder/
 │
 ├── apps/
@@ -28,18 +30,120 @@ voice-recorder/
 │   │       ├── memos.ts
 │   │       └── sync.ts
 │   │
-│   └── desktop-server/
-│       └── src/
-│           ├── server.ts
-│           ├── jobs.ts
-│           └── whisper.ts
-│
-├── packages/
-│   └── shared/
-│       └── types.ts
+│   └── transcription-server/        (runs in the Proxmox LXC)
+│       ├── src/
+│       │   └── server.ts            (whole server, no dependencies)
+│       └── deploy/
+│           ├── whisper-server.service
+│           └── whisper-server.env.example
 │
 ├── package.json
 └── tsconfig.json
+
+The repo root is still the plain Vite starter (`src/counter.ts`). Move it into
+`apps/pi-ui/` when Phase 4 starts.
+
+# Deployment: Proxmox LXC
+Proxmox: pve-volkney
+│
+└── LXC 101: whisper
+    │
+    ├── Ubuntu 26.04
+    │
+    ├── 3 CPU cores
+    ├── 4 GB RAM
+    ├── 1 GB swap
+    ├── 20 GB disk
+    └── 192.168.1.170
+         │
+         │
+         ├── /opt/
+         │   │
+         │   ├── whisper.cpp/
+         │   │   │
+         │   │   ├── build/
+         │   │   │   └── bin/
+         │   │   │       └── whisper-cli
+         │   │   │
+         │   │   └── models/
+         │   │       └── ggml-small.en.bin
+         │   │
+         │   ├── whisper-data/            (existing; not used by the server)
+         │   │
+         │   └── transcription-server/    (copy of apps/transcription-server)
+         │       ├── package.json
+         │       ├── src/server.ts
+         │       └── deploy/
+         │
+         ├── /var/lib/whisper-server/
+         │   │
+         │   ├── <memoId>.wav             (verified upload)
+         │   ├── <memoId>.txt             (transcript, when done)
+         │   └── <memoId>.err             (error, if it failed)
+         │
+         ├── /etc/whisper-server.env      (API_KEY, PORT=8484, paths)
+         │
+         └── /etc/systemd/system/
+             │
+             └── whisper-server.service
+
+Only `apps/transcription-server/` goes to the LXC; the Pi apps never do.
+
+Deploy (from the Mac, repo root):
+`scp -r apps/transcription-server root@192.168.1.170:/opt/`
+then in the LXC: `systemctl restart whisper-server`.
+
+# Pi Flow
+                    HOME NETWORK
+
+               RASPBERRY PI 4
+               192.168.1.x
+                     │
+        ┌────────────┴────────────┐
+        │                         │
+     Vite UI                  pi-server
+                                  │
+                         ┌────────┴────────┐
+                         │                 │
+                       ALSA             SQLite
+                         │
+                      USB mic
+                         │
+                         ▼
+                      WAV file
+                         │
+                         ▼
+                       READY
+                         │
+                         │ HTTP + X-API-Key
+                         ▼
+              ┌─────────────────────┐
+              │   PROXMOX N100      │
+              │   192.168.1.162     │
+              │                     │
+              │  LXC 101: whisper   │
+              │  192.168.1.170      │
+              │         │           │
+              │     Node API        │
+              │       :8484         │
+              │         │           │
+              │         ▼           │
+              │   whisper.cpp       │
+              │         │           │
+              │     small.en        │
+              │         │           │
+              └─────────┼───────────┘
+                        │
+                        │ JSON
+                        ▼
+                 RASPBERRY PI
+                        │
+                        ▼
+               save transcript
+                  into SQLite
+                        │
+                        ▼
+                  TRANSCRIBED
 
 
 
@@ -61,13 +165,36 @@ voice-recorder/
 ├── Chromium kiosk
 └── systemd
 
-# COMPUTER - Mac Mini M4
-├── Node.js
-├── TypeScript
-├── SQLite
-└── whisper.cpp
+# PROXMOX TRANSCRIPTION SERVER
 
-whisper will be only on the computer, not the pi
+## Proxmox Host
+
+- Intel N100
+- 16 GB RAM
+- Proxmox VE
+
+## Whisper LXC
+
+- VMID: 101
+- Hostname: whisper
+- Ubuntu 26.04 LTS
+- IPv4: 192.168.1.170
+- 3 CPU cores
+- 4 GB RAM
+- 1 GB swap
+- 20 GB root disk
+
+## Software
+
+- Node.js
+- TypeScript
+- ffmpeg (only to convert test files by hand; Pi uploads are already 16 kHz mono WAV)
+- whisper.cpp
+- small.en model
+- systemd
+
+Whisper runs only on the Proxmox transcription server.
+The Raspberry Pi never runs whisper.cpp.
 
 # 2. How it should work
 
@@ -85,7 +212,7 @@ Save
    ↓
 Memo remains on Pi
 
-Nothing goes to my computer yet
+Nothing goes to the server yet
 
 ## Later:
 
@@ -93,13 +220,13 @@ Home
  ↓
 Sync
  ↓
-Is computer reachable?
+Is the server reachable? (GET /health)
  ↓
 YES
  ↓
 Upload untranscribed recordings
  ↓
-Computer runs whisper.cpp
+Server runs whisper.cpp in the background
  ↓
 Pi asks for completed transcripts
  ↓
@@ -107,7 +234,7 @@ Save text into SQLite
  ↓
 Sync complete
 
-*I would not have Sync enable or disable Wi-Fi. Instead, let Raspberry Pi OS manage Wi-Fi normally. Your Sync button controls whether your application communicates with your desktop service.*
+*I would not have Sync enable or disable Wi-Fi. Instead, let Raspberry Pi OS manage Wi-Fi normally. Your Sync button controls whether your application communicates with the transcription server.*
 
 # 3. Homepage design
 
@@ -174,7 +301,7 @@ memo-id.part.wav
 
 ## Audio format
 
-16 kHz, mono, 16-bit WAV — the format whisper.cpp expects, so the Mac never has to convert.
+16 kHz, mono, 16-bit WAV — the format whisper.cpp expects, so the server never has to convert.
 
     arecord -D <usb-mic> -f S16_LE -r 16000 -c 1 -t wav memo-id.part.wav
 
@@ -348,7 +475,7 @@ Tapping a note shows (before transcription, the PLAY button still works and the 
 │          DELETE              │
 └──────────────────────────────┘
 
-**Delete** removes the memo from the Pi only (SQLite row + WAV file). The Mac copy is left alone. Keep it simple for now.
+**Delete** removes the memo from the Pi only (SQLite row + WAV file). The server copy is left alone. Keep it simple for now.
 
 # 10. Tags Screen
 
@@ -384,7 +511,7 @@ The UI shows only Idea notes.
 
 [] Do not build Sync first.
 
-[] Get everything local working before your Pi ever talks to your computer.
+[] Get everything local working before your Pi ever talks to the server.
 
 Once local notes work properly, build:
 
@@ -397,7 +524,7 @@ Once local notes work properly, build:
                   │
                   │ Wi-Fi
                   ▼
-             Your computer
+         Proxmox whisper LXC
                   │
              Node.js API
                   │
@@ -413,11 +540,13 @@ Once local notes work properly, build:
                   ▼
                SQLite
 
-# 12. Computer-side service
+# 12. Transcription server
 
-Your computer will run a tiny Node server.
+The whisper LXC runs a tiny Node server.
 
-http://your-computer:8484
+http://192.168.1.170:8484
+
+(Every request except /health sends `X-API-Key`.)
 
 the pi asks:
 GET /health
@@ -427,7 +556,7 @@ if unavailable:
 ┌──────────────────────────────┐
 │         SYNC FAILED          │
 │                              │
-│ Computer not available       │
+│ Server not available         │
 │                              │
 │    Nothing was changed.      │
 │                              │
@@ -470,11 +599,11 @@ Transfer:
 
 Pi
 │
-├── Memo A.wav ──────► PC
-├── Memo B.wav ──────► PC
-└── Memo D.wav ──────► PC
+├── Memo A.wav ──────► server
+├── Memo B.wav ──────► server
+└── Memo D.wav ──────► server
 
-The computer remembers them by:
+The server remembers them by:
 
 memo ID
 +
@@ -486,7 +615,7 @@ Pi:
 
 "Here is Memo A"
 
-Computer:
+Server:
 
 "I already have Memo A,
 with this exact hash."
@@ -505,7 +634,7 @@ whisper.cpp
       ↓
 Memo A transcript
 
-Mac mini might take:
+The N100 (small.en, ~0.65× real time) might take:
 
 5 seconds
 30 seconds
@@ -515,15 +644,15 @@ depending on model, audio length and hardware.
 
 You don't need to keep the Pi frozen on a Sync screen.
 
-The computer stores the result.
+The server stores the result as <memoId>.txt.
 
 # 15. The next Sync retrieves completed transcripts
 
-Pi → computer
+Pi → server
 
 3 recordings uploaded
 
-Computer starts transcription.
+Server queues them and transcribes one at a time.
 
 You walk away.
 
@@ -535,7 +664,7 @@ Pi Asks:
 
 Any completed transcripts?
 
-Computer responds:
+Server responds (GET /api/transcriptions/:memoId for each):
 
 Memo A → complete
 Memo B → complete
@@ -549,13 +678,13 @@ TRANSCRIBED
 
 Now your text is available on the device.
 
-This is better than having your computer initiate connections back to the Raspberry Pi.
+This is better than having the server initiate connections back to the Raspberry Pi.
 
 ## Every Sync does both steps
 
-1. GET /health — stop here if the computer is unavailable
+1. GET /health — stop here if the server is unavailable
 2. Upload every READY memo → UPLOADED
-3. Ask for transcripts of every UPLOADED memo → TRANSCRIBED (or FAILED)
+3. GET /api/transcriptions/:memoId for every UPLOADED memo → TRANSCRIBED (or FAILED)
 
 # 16. Settings
 
@@ -564,12 +693,17 @@ Home → Settings:
 ┌──────────────────────────────┐
 │ ← SETTINGS                   │
 │                              │
-│ Computer address             │
-│ mac-mini.local:8484          │
+│ Transcription server         │
+│                              │
+│ 192.168.1.170:8484           │
+│                              │
+│ API key  ••••••••••          │
+│                              │
+│ Server status: ● Online      │
 │                              │
 │          [ SAVE ]            │
 └──────────────────────────────┘
 
-That's all for now. Sync uses this address.
+That's all for now. Sync uses this address and key.
 
 

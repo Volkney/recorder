@@ -1,14 +1,15 @@
 VOICE RECORDER ROADMAP
 
 FOUNDATION
-[ ] Raspberry Pi OS Lite
-[ ] Wi-Fi
-[ ] SSH
-[ ] USB microphone works
-[ ] arecord produces WAV (16 kHz, mono, 16-bit)
+[✅] Raspberry Pi OS Lite
+[✅] Wi-Fi
+[✅] SSH
+[✅] USB microphone works
+[✅ ] arecord produces WAV (16 kHz, mono, 16-bit)
 
 EARLY CHECKS
-[ ] Whisper test: test WAV → Mac → whisper.cpp → usable transcript
+[✅] Whisper test: audio → Proxmox LXC → whisper.cpp → usable transcript
+[ ] Re-test transcript quality with a real Pi USB-mic recording
 [ ] Identify LCD controller
 [ ] Anything shows on the screen
 [ ] Chromium test page runs acceptably
@@ -24,7 +25,7 @@ BACKEND
 [ ] Startup cleanup (.part.wav + stuck RECORDING memos)
 [ ] Tags (one per memo)
 [ ] Delete memo (Pi only)
-[ ] Settings (computer address)
+[ ] Settings (server address + API key)
 [ ] Audio playback
 
 FRONTEND
@@ -40,16 +41,32 @@ FRONTEND
 [ ] Settings
 [ ] Sync screen
 
-DESKTOP
-[ ] Desktop Node service
-[ ] Mac doesn't sleep
-[ ] desktop-server runs as a launchd service
-[ ] Accept WAV
+PROXMOX TRANSCRIPTION SERVER
+[✅] Proxmox whisper LXC created
+[✅] Static/reserved IPv4: 192.168.1.170
+[✅] 3 CPU cores
+[✅] 4 GB RAM
+[✅] 1 GB swap
+[✅] 20 GB disk
+[✅] ffmpeg installed
+[✅] whisper.cpp built
+[✅] small.en model installed
+[✅] Manual HTTP audio upload tested
+[✅] Manual transcription tested
+[✅] Benchmark: ~50 sec audio → ~32 sec transcription
+[ ] Node + TypeScript API (single file, no deps)
+[ ] API key header (X-API-Key)
+[ ] GET /health
+[ ] PUT /api/transcriptions/:memoId (raw WAV + X-Sha256 → 202 queued)
 [ ] Verify SHA-256 before keeping upload
-[ ] Deduplicate uploads
-[ ] whisper.cpp
-[ ] Store transcript
-[ ] Return transcript
+[ ] Don't re-transcribe a memo it already has
+[ ] One whisper job at a time
+[ ] Re-queue unfinished memos on restart
+[ ] GET /api/transcriptions/:memoId (status + text)
+[ ] systemd service
+[ ] vzdump backup schedule for LXC 101
+[ ] Retention rule for uploaded WAVs
+[ ] HTTPS (optional, later)
 
 SYNC
 [ ] Manual Sync only
